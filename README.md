@@ -3,6 +3,11 @@
 App Launcher is a lightweight launcher plugin for KOReader.
 It collects the menu entries exposed by installed plugins and lets you organize them into icon-based top tabs for quick access.
 
+
+https://github.com/user-attachments/assets/4654b274-e078-4e45-98fb-dcf3945ddd10
+
+
+
 ## Features
 
 - Icon-based top menu tabs (TouchMenu)
@@ -52,7 +57,7 @@ It collects the menu entries exposed by installed plugins and lets you organize 
 
 KOReader resolves icons by name (e.g., `star.full`) and searches in this order:
 
-1. User icons directory: `DataStorage:getDataDir()/icons`
+1. User icons directory: `koreader/icons` (ie `DataStorage:getDataDir()/icons` )
 2. Default icon set: `resources/icons/mdlight`
 3. Fallbacks: `resources/icons`, `resources`
 
@@ -60,7 +65,7 @@ KOReader resolves icons by name (e.g., `star.full`) and searches in this order:
 
 - Copy `myicon.svg` or `myicon.png` to:
 
-  `DataStorage:getDataDir()/icons/`
+  `koreader/icons` (ie, `DataStorage:getDataDir()/icons/`)
 
 - The icon name becomes `myicon`.
 - Then select it via **Settings → Top menu → (category) → Change icon**.
