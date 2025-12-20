@@ -6,9 +6,11 @@ local DataStorage = require("datastorage")
 local Device = require("device")
 local Dispatcher = require("dispatcher")
 local Event = require("ui/event")
+local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
 local LuaSettings = require("luasettings")
 local Menu = require("ui/widget/menu")
+local PluginLoader = require("pluginloader")
 local UIManager = require("ui/uimanager")
 local Utf8Proc = require("ffi/utf8proc")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
@@ -321,16 +323,40 @@ function AppLauncher:buildActionCache(force)
         actions = {},
         ordered_ids = {},
         built_at = os.time(),
+        debug = {
+            source = nil,
+            registered_widgets_type = nil,
+            widget_candidates = 0,
+            action_candidates = 0,
+        },
     }
 
     local menu = self.ui and self.ui.menu
     local registered = menu and menu.registered_widgets
-    if type(registered) ~= "table" then
-        self._action_cache = cache
-        return cache
+
+    cache.debug.registered_widgets_type = type(registered)
+
+    local widgets
+    if type(registered) == "table" then
+        widgets = registered
+        cache.debug.source = "registered_widgets"
+    else
+        local ok, enabled_plugins = pcall(function()
+            local enabled = PluginLoader:loadPlugins()
+            return enabled
+        end)
+        if ok and type(enabled_plugins) == "table" then
+            widgets = enabled_plugins
+            cache.debug.source = "pluginloader"
+        else
+            self._action_cache = cache
+            return cache
+        end
     end
 
-    for __, widget in pairs(registered) do
+    cache.debug.widget_candidates = 0
+    for __, widget in pairs(widgets) do
+        cache.debug.widget_candidates = cache.debug.widget_candidates + 1
         if widget ~= self and isPluginWidget(widget) and type(widget.addToMainMenu) == "function" then
             local plugin_id = getPluginIdFromPath(widget.path) or (widget.path or "plugin")
             local tmp = {}
@@ -348,6 +374,7 @@ function AppLauncher:buildActionCache(force)
                             item = item,
                         }
                         table.insert(cache.ordered_ids, action_id)
+                        cache.debug.action_candidates = cache.debug.action_candidates + 1
                     end
                 end
             end
@@ -365,6 +392,21 @@ function AppLauncher:buildActionCache(force)
 
     self._action_cache = cache
     return cache
+end
+
+function AppLauncher:showDebugInfo()
+    local cache = self:buildActionCache(true)
+    local dbg = cache and cache.debug or {}
+    local lines = {
+        string.format("source=%s", tostring(dbg.source)),
+        string.format("registered_widgets_type=%s", tostring(dbg.registered_widgets_type)),
+        string.format("widget_candidates=%s", tostring(dbg.widget_candidates)),
+        string.format("action_candidates=%s", tostring(dbg.action_candidates)),
+        string.format("actions=%d", #(cache and cache.ordered_ids or {})),
+    }
+    UIManager:show(InfoMessage:new{
+        text = table.concat(lines, "\n"),
+    })
 end
 
 function AppLauncher:getActionById(action_id)
@@ -736,6 +778,12 @@ function AppLauncher:buildTabItemTable()
         callback = function()
             self:buildActionCache(true)
             self:reopenMenu(true)
+        end,
+    })
+    table.insert(settings_tab, {
+        text = _("Debug info"),
+        callback = function()
+            self:showDebugInfo()
         end,
     })
     if #settings_tab == 0 then
