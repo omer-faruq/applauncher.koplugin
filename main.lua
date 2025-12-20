@@ -659,12 +659,19 @@ function AppLauncher:buildTabItemTable()
     table.insert(settings_tab, {
         text = _("All apps"),
         sub_item_table_func = function()
+            local cache_now = self:buildActionCache(true)
             local entries = {}
-            for i, action_id in ipairs(cache.ordered_ids) do
+            for i, action_id in ipairs(cache_now.ordered_ids) do
                 local entry = self:makeHubMenuItemForAction(action_id)
                 if entry then
                     table.insert(entries, entry)
                 end
+            end
+            if #entries == 0 then
+                table.insert(entries, {
+                    text = _("(Empty)"),
+                    enabled = false,
+                })
             end
             return entries
         end,
@@ -746,6 +753,8 @@ function AppLauncher:open()
     if self.menu_container then
         return
     end
+
+    self:buildActionCache(true)
 
     local menu_container = CenterContainer:new{
         ignore = "height",
