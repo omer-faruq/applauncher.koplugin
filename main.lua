@@ -337,7 +337,7 @@ function AppLauncher:buildActionCache(force)
     cache.debug.registered_widgets_type = type(registered)
 
     local widgets
-    if type(registered) == "table" then
+    if type(registered) == "table" and next(registered) ~= nil then
         widgets = registered
         cache.debug.source = "registered_widgets"
     else
