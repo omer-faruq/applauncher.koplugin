@@ -12,6 +12,7 @@ local LuaSettings = require("luasettings")
 local Menu = require("ui/widget/menu")
 local PluginLoader = require("pluginloader")
 local UIManager = require("ui/uimanager")
+local logger = require("logger")
 local Utf8Proc = require("ffi/utf8proc")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local ffiUtil = require("ffi/util")
@@ -507,6 +508,49 @@ function AppLauncher:closeActionHoldDialog()
     end
 end
 
+function AppLauncher:_warnOnce(key, msg)
+    if not self._warned_keys then
+        self._warned_keys = {}
+    end
+    if self._warned_keys[key] then
+        return
+    end
+    self._warned_keys[key] = true
+    logger.warn(msg)
+end
+
+function AppLauncher:_safeWrap(action_id, kind, fn, default)
+    if type(fn) ~= "function" then
+        return fn
+    end
+    return function(...)
+        local ok, res = pcall(fn, ...)
+        if ok then
+            return res
+        end
+        self:_warnOnce(string.format("%s:%s", tostring(action_id), tostring(kind)),
+            string.format("applauncher: %s failed for %s", tostring(kind), tostring(action_id)))
+        return default
+    end
+end
+
+function AppLauncher:_safeWrapCallback(action_id, kind, fn)
+    if type(fn) ~= "function" then
+        return fn
+    end
+    return function(...)
+        local ok, err = pcall(fn, ...)
+        if ok then
+            return
+        end
+        self:_warnOnce(string.format("%s:%s", tostring(action_id), tostring(kind)),
+            string.format("applauncher: %s failed for %s: %s", tostring(kind), tostring(action_id), tostring(err)))
+        UIManager:show(InfoMessage:new{
+            text = tostring(err),
+        })
+    end
+end
+
 function AppLauncher:refreshMenuAfterAssignment()
     if not self._active_menu then
         return
@@ -621,21 +665,26 @@ function AppLauncher:makeHubMenuItemForAction(action_id)
 
     local item = action.item
 
+    local fallback_text = item.text
+    if type(fallback_text) ~= "string" or fallback_text == "" then
+        fallback_text = action.label or _("Action")
+    end
+
     local entry = {
         text = item.text,
-        text_func = item.text_func,
+        text_func = self:_safeWrap(action_id, "text_func", item.text_func, fallback_text),
         enabled = item.enabled,
-        enabled_func = item.enabled_func,
+        enabled_func = self:_safeWrap(action_id, "enabled_func", item.enabled_func, true),
         checked = item.checked,
-        checked_func = item.checked_func,
+        checked_func = self:_safeWrap(action_id, "checked_func", item.checked_func, false),
         radio = item.radio,
-        callback = item.callback,
-        callback_func = item.callback_func,
+        callback = self:_safeWrapCallback(action_id, "callback", item.callback),
+        callback_func = self:_safeWrapCallback(action_id, "callback_func", item.callback_func),
         sub_item_table = item.sub_item_table,
-        sub_item_table_func = item.sub_item_table_func,
+        sub_item_table_func = self:_safeWrap(action_id, "sub_item_table_func", item.sub_item_table_func, nil),
         keep_menu_open = item.keep_menu_open,
         help_text = item.help_text,
-        help_text_func = item.help_text_func,
+        help_text_func = self:_safeWrap(action_id, "help_text_func", item.help_text_func, nil),
         hold_keep_menu_open = true,
         hold_callback = function()
             self:showActionHoldMenu(action_id)
