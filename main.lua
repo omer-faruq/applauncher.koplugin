@@ -510,25 +510,12 @@ function AppLauncher:buildActionCache(force)
     return cache
 end
 
-function AppLauncher:showDebugInfo()
-    local cache = self:buildActionCache(true)
-    local dbg = cache and cache.debug or {}
-    local lines = {
-        string.format("source=%s", tostring(dbg.source)),
-        string.format("registered_widgets_type=%s", tostring(dbg.registered_widgets_type)),
-        string.format("widget_candidates=%s", tostring(dbg.widget_candidates)),
-        string.format("action_candidates=%s", tostring(dbg.action_candidates)),
-        string.format("plugin_actions=%d", #(cache and cache.ordered_ids or {})),
-        string.format("system_actions=%d", #(cache and cache.system_ordered_ids or {})),
-    }
-    UIManager:show(InfoMessage:new{
-        text = table.concat(lines, "\n"),
-    })
-end
-
 function AppLauncher:getActionById(action_id)
     local cache = self:buildActionCache(false)
-    return cache.actions[action_id]
+    if cache and cache.actions then
+        return cache.actions[action_id]
+    end
+    return nil
 end
 
 function AppLauncher:getActionsForCategory(category_id)
@@ -982,12 +969,6 @@ function AppLauncher:buildTabItemTable()
         callback = function()
             self:buildActionCache(true)
             self:reopenMenu(true)
-        end,
-    })
-    table.insert(settings_tab, {
-        text = _("Debug info"),
-        callback = function()
-            self:showDebugInfo()
         end,
     })
     if #settings_tab == 0 then
