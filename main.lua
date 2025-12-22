@@ -6,10 +6,13 @@ local DataStorage = require("datastorage")
 local Device = require("device")
 local Dispatcher = require("dispatcher")
 local Event = require("ui/event")
+local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
 local LuaSettings = require("luasettings")
 local Menu = require("ui/widget/menu")
+local PluginLoader = require("pluginloader")
 local UIManager = require("ui/uimanager")
+local logger = require("logger")
 local Utf8Proc = require("ffi/utf8proc")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local ffiUtil = require("ffi/util")
@@ -62,6 +65,38 @@ function AppLauncher:init()
     if self.ui and self.ui.menu and self.ui.menu.registerToMainMenu then
         self.ui.menu:registerToMainMenu(self)
     end
+end
+
+function AppLauncher:_normalizeSubItemTable(t)
+    if type(t) ~= "table" then
+        return t
+    end
+    if #t > 0 then
+        return t
+    end
+    if next(t) == nil then
+        return {
+            {
+                text = _("(Empty)"),
+                enabled = false,
+            },
+        }
+    end
+    local arr = {}
+    for _, v in pairs(t) do
+        if type(v) == "table" then
+            table.insert(arr, v)
+        end
+    end
+    if #arr == 0 then
+        return {
+            {
+                text = _("(Empty)"),
+                enabled = false,
+            },
+        }
+    end
+    return arr
 end
 
 function AppLauncher:onDispatcherRegisterActions()
@@ -320,23 +355,50 @@ function AppLauncher:buildActionCache(force)
     local cache = {
         actions = {},
         ordered_ids = {},
+        system_ordered_ids = {},
         built_at = os.time(),
+        debug = {
+            source = nil,
+            registered_widgets_type = nil,
+            widget_candidates = 0,
+            action_candidates = 0,
+        },
     }
 
     local menu = self.ui and self.ui.menu
     local registered = menu and menu.registered_widgets
-    if type(registered) ~= "table" then
-        self._action_cache = cache
-        return cache
+
+    cache.debug.registered_widgets_type = type(registered)
+
+    local widgets
+    if type(registered) == "table" and next(registered) ~= nil then
+        widgets = registered
+        cache.debug.source = "registered_widgets"
+    else
+        local ok, enabled_plugins = pcall(function()
+            local enabled = PluginLoader:loadPlugins()
+            return enabled
+        end)
+        if ok and type(enabled_plugins) == "table" then
+            widgets = enabled_plugins
+            cache.debug.source = "pluginloader"
+        else
+            self._action_cache = cache
+            return cache
+        end
     end
 
-    for __, widget in pairs(registered) do
+    cache.debug.widget_candidates = 0
+    local plugin_menu_keys = {}
+    for __, widget in pairs(widgets) do
+        cache.debug.widget_candidates = cache.debug.widget_candidates + 1
         if widget ~= self and isPluginWidget(widget) and type(widget.addToMainMenu) == "function" then
             local plugin_id = getPluginIdFromPath(widget.path) or (widget.path or "plugin")
             local tmp = {}
             local ok = pcall(widget.addToMainMenu, widget, tmp)
             if ok then
                 for key, item in pairs(tmp) do
+                    plugin_menu_keys[tostring(key)] = true
                     if type(item) == "table" then
                         local action_id = string.format("%s:%s", plugin_id, tostring(key))
                         local label = Menu.getMenuText(item)
@@ -348,13 +410,94 @@ function AppLauncher:buildActionCache(force)
                             item = item,
                         }
                         table.insert(cache.ordered_ids, action_id)
+                        cache.debug.action_candidates = cache.debug.action_candidates + 1
                     end
                 end
             end
         end
     end
 
+    if menu and type(menu.setUpdateItemTable) == "function" then
+        pcall(menu.setUpdateItemTable, menu)
+    end
+
+    local system_seen = {}
+    local function addSystemAction(menu_key, item)
+        local key_s = tostring(menu_key)
+        if key_s == "KOMenu:menu_buttons" then
+            return
+        end
+        if plugin_menu_keys[key_s] then
+            return
+        end
+        if system_seen[key_s] then
+            return
+        end
+        if type(item) ~= "table" then
+            return
+        end
+        if item.separator then
+            return
+        end
+        if not (item.callback or item.callback_func or item.sub_item_table or item.sub_item_table_func
+            or item.text or item.text_func) then
+            return
+        end
+        local action_id = string.format("system:%s", key_s)
+        local label = Menu.getMenuText(item)
+        cache.actions[action_id] = {
+            id = action_id,
+            plugin_name = "system",
+            menu_key = menu_key,
+            label = label,
+            item = item,
+        }
+        table.insert(cache.system_ordered_ids, action_id)
+        system_seen[key_s] = true
+    end
+
+    local function walkSystemMenuTable(t)
+        if type(t) ~= "table" then
+            return
+        end
+        for _, v in ipairs(t) do
+            if type(v) == "table" then
+                local id = v.id
+                if id then
+                    addSystemAction(id, v)
+                end
+                local sub = v.sub_item_table
+                if type(sub) == "table" then
+                    walkSystemMenuTable(sub)
+                end
+            end
+        end
+    end
+
+    local tab_item_table = menu and menu.tab_item_table
+    if type(tab_item_table) == "table" and #tab_item_table > 0 then
+        for _, tab in ipairs(tab_item_table) do
+            walkSystemMenuTable(tab)
+        end
+    else
+        local menu_items = menu and menu.menu_items
+        if type(menu_items) == "table" then
+            for key, item in pairs(menu_items) do
+                addSystemAction(key, item)
+            end
+        end
+    end
+
     table.sort(cache.ordered_ids, function(a, b)
+        local aa = cache.actions[a] and cache.actions[a].label or ""
+        local bb = cache.actions[b] and cache.actions[b].label or ""
+
+        aa = Utf8Proc.lowercase(util.fixUtf8(aa, "?"))
+        bb = Utf8Proc.lowercase(util.fixUtf8(bb, "?"))
+        return aa < bb
+    end)
+
+    table.sort(cache.system_ordered_ids, function(a, b)
         local aa = cache.actions[a] and cache.actions[a].label or ""
         local bb = cache.actions[b] and cache.actions[b].label or ""
 
@@ -369,7 +512,10 @@ end
 
 function AppLauncher:getActionById(action_id)
     local cache = self:buildActionCache(false)
-    return cache.actions[action_id]
+    if cache and cache.actions then
+        return cache.actions[action_id]
+    end
+    return nil
 end
 
 function AppLauncher:getActionsForCategory(category_id)
@@ -378,6 +524,12 @@ function AppLauncher:getActionsForCategory(category_id)
     local results = {}
 
     for i, action_id in ipairs(cache.ordered_ids) do
+        if assignments[action_id] == category_id then
+            table.insert(results, action_id)
+        end
+    end
+
+    for i, action_id in ipairs(cache.system_ordered_ids) do
         if assignments[action_id] == category_id then
             table.insert(results, action_id)
         end
@@ -462,6 +614,49 @@ function AppLauncher:closeActionHoldDialog()
     if self._action_hold_dialog then
         UIManager:close(self._action_hold_dialog)
         self._action_hold_dialog = nil
+    end
+end
+
+function AppLauncher:_warnOnce(key, msg)
+    if not self._warned_keys then
+        self._warned_keys = {}
+    end
+    if self._warned_keys[key] then
+        return
+    end
+    self._warned_keys[key] = true
+    logger.warn(msg)
+end
+
+function AppLauncher:_safeWrap(action_id, kind, fn, default)
+    if type(fn) ~= "function" then
+        return fn
+    end
+    return function(...)
+        local ok, res = pcall(fn, ...)
+        if ok then
+            return res
+        end
+        self:_warnOnce(string.format("%s:%s", tostring(action_id), tostring(kind)),
+            string.format("applauncher: %s failed for %s", tostring(kind), tostring(action_id)))
+        return default
+    end
+end
+
+function AppLauncher:_safeWrapCallback(action_id, kind, fn)
+    if type(fn) ~= "function" then
+        return fn
+    end
+    return function(...)
+        local ok, err = pcall(fn, ...)
+        if ok then
+            return
+        end
+        self:_warnOnce(string.format("%s:%s", tostring(action_id), tostring(kind)),
+            string.format("applauncher: %s failed for %s: %s", tostring(kind), tostring(action_id), tostring(err)))
+        UIManager:show(InfoMessage:new{
+            text = tostring(err),
+        })
     end
 end
 
@@ -579,21 +774,39 @@ function AppLauncher:makeHubMenuItemForAction(action_id)
 
     local item = action.item
 
+    local fallback_text = item.text
+    if type(fallback_text) ~= "string" or fallback_text == "" then
+        fallback_text = action.label or _("Action")
+    end
+
+    local sub_item_table_func
+    if type(item.sub_item_table_func) == "function" then
+        sub_item_table_func = function()
+            local ok, res = pcall(item.sub_item_table_func)
+            if not ok then
+                self:_warnOnce(string.format("%s:%s", tostring(action_id), "sub_item_table_func"),
+                    string.format("applauncher: sub_item_table_func failed for %s", tostring(action_id)))
+                return nil
+            end
+            return self:_normalizeSubItemTable(res)
+        end
+    end
+
     local entry = {
         text = item.text,
-        text_func = item.text_func,
+        text_func = self:_safeWrap(action_id, "text_func", item.text_func, fallback_text),
         enabled = item.enabled,
-        enabled_func = item.enabled_func,
+        enabled_func = self:_safeWrap(action_id, "enabled_func", item.enabled_func, true),
         checked = item.checked,
-        checked_func = item.checked_func,
+        checked_func = self:_safeWrap(action_id, "checked_func", item.checked_func, false),
         radio = item.radio,
-        callback = item.callback,
-        callback_func = item.callback_func,
-        sub_item_table = item.sub_item_table,
-        sub_item_table_func = item.sub_item_table_func,
+        callback = self:_safeWrapCallback(action_id, "callback", item.callback),
+        callback_func = self:_safeWrapCallback(action_id, "callback_func", item.callback_func),
+        sub_item_table = self:_normalizeSubItemTable(item.sub_item_table),
+        sub_item_table_func = sub_item_table_func,
         keep_menu_open = item.keep_menu_open,
         help_text = item.help_text,
-        help_text_func = item.help_text_func,
+        help_text_func = self:_safeWrap(action_id, "help_text_func", item.help_text_func, nil),
         hold_keep_menu_open = true,
         hold_callback = function()
             self:showActionHoldMenu(action_id)
@@ -659,12 +872,39 @@ function AppLauncher:buildTabItemTable()
     table.insert(settings_tab, {
         text = _("All apps"),
         sub_item_table_func = function()
+            local cache_now = self:buildActionCache(true)
             local entries = {}
-            for i, action_id in ipairs(cache.ordered_ids) do
+            for i, action_id in ipairs(cache_now.ordered_ids) do
                 local entry = self:makeHubMenuItemForAction(action_id)
                 if entry then
                     table.insert(entries, entry)
                 end
+            end
+            if #entries == 0 then
+                table.insert(entries, {
+                    text = _("(Empty)"),
+                    enabled = false,
+                })
+            end
+            return entries
+        end,
+    })
+    table.insert(settings_tab, {
+        text = _("System settings"),
+        sub_item_table_func = function()
+            local cache_now = self:buildActionCache(true)
+            local entries = {}
+            for i, action_id in ipairs(cache_now.system_ordered_ids) do
+                local entry = self:makeHubMenuItemForAction(action_id)
+                if entry then
+                    table.insert(entries, entry)
+                end
+            end
+            if #entries == 0 then
+                table.insert(entries, {
+                    text = _("(Empty)"),
+                    enabled = false,
+                })
             end
             return entries
         end,
@@ -746,6 +986,8 @@ function AppLauncher:open()
     if self.menu_container then
         return
     end
+
+    self:buildActionCache(true)
 
     local menu_container = CenterContainer:new{
         ignore = "height",
