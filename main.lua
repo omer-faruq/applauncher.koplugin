@@ -20,7 +20,7 @@ local lfs = require("libs/libkoreader-lfs")
 local util = require("util")
 local _ = require("gettext")
 
--- 排序浮层所需的 UI 模块
+-- UI modules required by the sort overlay
 local Blitbuffer = require("ffi/blitbuffer")
 local Font = require("ui/font")
 local FrameContainer = require("ui/widget/container/framecontainer")
@@ -32,6 +32,7 @@ local Button = require("ui/widget/button")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local Widget = require("ui/widget/widget")
 local Size = require("ui/size")
+local TextBoxWidget = require("ui/widget/textboxwidget")
 local TextWidget = require("ui/widget/textwidget")
 local VerticalGroup = require("ui/widget/verticalgroup")
 
@@ -72,9 +73,11 @@ end
 function AppLauncher:init()
     self.settings_path = joinPath(DataStorage:getSettingsDir(), "applauncher.lua")
     self.settings = LuaSettings:open(self.settings_path)
-    -- 清除之前版本保存的缓存快照（已废弃）
-    self.settings:saveSetting("action_cache_snapshot", nil)
-    self.settings:flush()
+    -- One-time cleanup of the obsolete action_cache_snapshot from earlier versions.
+    if self.settings:has("action_cache_snapshot") then
+        self.settings:saveSetting("action_cache_snapshot", nil)
+        self.settings:flush()
+    end
     self:ensureDefaults()
 
     Dispatcher:init()
@@ -95,13 +98,13 @@ function AppLauncher:_normalizeSubItemTable(t)
     if next(t) == nil then
         return {
             {
-                text = _("（空）"),
+                text = _("(Empty)"),
                 enabled = false,
             },
         }
     end
     local arr = {}
-    for _, v in pairs(t) do
+    for __, v in pairs(t) do
         if type(v) == "table" then
             table.insert(arr, v)
         end
@@ -109,7 +112,7 @@ function AppLauncher:_normalizeSubItemTable(t)
     if #arr == 0 then
         return {
             {
-                text = _("（空）"),
+                text = _("(Empty)"),
                 enabled = false,
             },
         }
@@ -121,14 +124,14 @@ function AppLauncher:onDispatcherRegisterActions()
     Dispatcher:registerAction("applauncher_open", {
         category = "none",
         event = "AppLauncherOpen",
-        title = _("应用启动器"),
+        title = _("App Launcher"),
         general = true,
     })
 end
 
 function AppLauncher:addToMainMenu(menu_items)
     menu_items.applauncher = {
-        text = _("应用启动器"),
+        text = _("App Launcher"),
         sorting_hint = "tools",
         callback = function()
             self:open()
@@ -144,10 +147,10 @@ function AppLauncher:ensureDefaults()
     local categories = self.settings:readSetting("categories")
     if type(categories) ~= "table" or #categories == 0 then
         categories = {
-            { id = "favorites", title = _("收藏"), icon = "star.full" },
-            { id = "games", title = _("游戏"), icon = "appbar.pokeball" },
-            { id = "tools", title = _("工具"), icon = "appbar.tools" },
-            { id = "network", title = _("网络"), icon = "wifi" },
+            { id = "favorites", title = _("Favorites"), icon = "star.full" },
+            { id = "games", title = _("Games"), icon = "appbar.pokeball" },
+            { id = "tools", title = _("Tools"), icon = "appbar.tools" },
+            { id = "network", title = _("Network"), icon = "wifi" },
         }
         self.settings:saveSetting("categories", categories)
     end
@@ -178,10 +181,11 @@ function AppLauncher:getAssignments()
 end
 
 --[[--
-每个分类下插件的自定义顺序。
-category_order 是一个 table：category_id -> { action_id 有序数组 }。
-只有用户手动排过序的 action 才会出现在数组里；其余（新装插件等）
-通过 getActionsForCategory 的兜底逻辑按 label 追加，不会被打乱已有顺序。
+Custom ordering of actions within each category.
+category_order is a table: category_id -> { ordered array of action_ids }.
+Only actions the user has manually ordered appear in the array; the rest
+(newly installed plugins, etc.) are appended sorted by label via the fallback
+logic in getActionsForCategory, so existing order is never disturbed.
 --]]
 function AppLauncher:getCategoryActionOrder(category_id)
     local order = self.settings:readSetting("category_order")
@@ -205,7 +209,7 @@ function AppLauncher:setCategoryActionOrder(category_id, list)
     self.settings:flush()
 end
 
--- 注：reorderCategory / reorderAction 已移除 —— 排序统一走 applyCategoryOrder / setCategoryActionOrder。
+-- Note: reorderCategory / reorderAction were removed -- ordering now goes through applyCategoryOrder / setCategoryActionOrder.
 
 function AppLauncher:setAssignment(action_id, category_id)
     local assignments = self:getAssignments()
@@ -330,9 +334,9 @@ function AppLauncher:showIconPicker(category)
             callback = function()
                 self:ensureIconAvailable(name)
                 UIManager:show(ConfirmBox:new{
-                    text = string.format(_("使用此图标？\n\n%s"), name),
+                    text = string.format(_("Use this icon?\n\n%s"), name),
                     icon = name,
-                    ok_text = _("使用"),
+                    ok_text = _("Use"),
                     ok_callback = function()
                         self:setCategoryIcon(category.id, name)
                         if self._icon_picker_menu then
@@ -347,7 +351,7 @@ function AppLauncher:showIconPicker(category)
     end
 
     table.insert(items, {
-        text = _("取消"),
+        text = _("Cancel"),
         callback = function()
             UIManager:close(self._icon_picker_menu)
             self._icon_picker_menu = nil
@@ -355,7 +359,7 @@ function AppLauncher:showIconPicker(category)
     })
 
     self._icon_picker_menu = Menu:new{
-        title = _("选择图标"),
+        title = _("Choose icon"),
         item_table = items,
         width = Screen:getWidth() - 100,
     }
@@ -418,7 +422,7 @@ function AppLauncher:buildActionCache(force)
 
     cache.debug.registered_widgets_type = type(registered)
 
-    -- 收集插件菜单项的函数（用独立空表 tmp，不影响 KOReader 的 menu_items）
+    -- Collect plugin menu entries (use an isolated tmp table so we do not affect KOReader's menu_items)
     local seen_plugins = {}
     cache.debug.widget_candidates = 0
     local plugin_menu_keys = {}
@@ -432,7 +436,7 @@ function AppLauncher:buildActionCache(force)
             if widget ~= self and isPluginWidget(widget) and type(widget.addToMainMenu) == "function" then
                 local plugin_id = getPluginIdFromPath(widget.path) or (widget.path or "plugin")
                 if seen_plugins[plugin_id] then
-                    -- 已处理过该插件，跳过
+                    -- Already processed this plugin, skip
                 else
                     seen_plugins[plugin_id] = true
                     local tmp = {}
@@ -471,13 +475,16 @@ function AppLauncher:buildActionCache(force)
         end
     end
 
-    -- 来源1：registered_widgets（已注册到当前界面菜单的 widget）
+    -- Source 1: registered_widgets (widgets already registered with the current menu)
     if type(registered) == "table" then
         cache.debug.source = "registered_widgets"
         collectFromWidgets(registered)
     end
 
-    -- 来源2：PluginLoader（所有已启用的 .koplugin 插件，包括未注册到菜单的）
+    -- Source 2: PluginLoader (all enabled .koplugin plugins, including those not registered with the menu).
+    -- Note: loadPlugins returns plugin *modules* (classes), not live instances. addToMainMenu therefore runs without self.ui/self.settings
+    -- and usually fails silently inside the pcall. Any partial success can produce callbacks bound to an uninstantiated module.
+    -- We keep the call because loadPlugins is memoized and the pcall prevents crashes; registered_widgets above remains the primary source.
     local ok_plugins, enabled_plugins = pcall(function()
         return PluginLoader:loadPlugins()
     end)
@@ -542,7 +549,7 @@ function AppLauncher:buildActionCache(force)
         if type(t) ~= "table" then
             return
         end
-        for _, v in ipairs(t) do
+        for __, v in ipairs(t) do
             if type(v) == "table" then
                 local id = v.id
                 if id then
@@ -552,15 +559,15 @@ function AppLauncher:buildActionCache(force)
                 if type(sub) == "table" then
                     walkSystemMenuTable(sub)
                 end
-                -- 不调用 sub_item_table_func：这些函数假定在用户交互时调用，
-                -- 提前调用会触发副作用（弹窗、网络请求等）
+                -- Do not call sub_item_table_func: those functions assume they are invoked during user interaction,
+                -- and calling them ahead of time can trigger side effects (dialogs, network requests, etc.)
             end
         end
     end
 
     local tab_item_table = menu and menu.tab_item_table
     if type(tab_item_table) == "table" and #tab_item_table > 0 then
-        for _, tab in ipairs(tab_item_table) do
+        for __, tab in ipairs(tab_item_table) do
             walkSystemMenuTable(tab)
         end
     else
@@ -594,9 +601,9 @@ function AppLauncher:buildActionCache(force)
         return aa < bb
     end)
 
-    -- === 阶段4：补救缺失的 assignment action ===
-    -- 某些插件（如 zlibrary、opdsplus）在阅读界面下 addToMainMenu 返回空或不同的 key，
-    -- 导致它们的 action 不在缓存中。这里尝试从 menu.menu_items 中找回这些 action。
+    -- === Stage 4: recover missing assigned actions ===
+    -- Some plugins (e.g. zlibrary, opdsplus) return empty or different keys from addToMainMenu in ReaderUI,
+    -- so their actions are missing from the cache. Try to recover them from menu.menu_items here.
     local assignments = self:getAssignments()
     local menu_items = menu and menu.menu_items
     if type(menu_items) == "table" then
@@ -604,7 +611,7 @@ function AppLauncher:buildActionCache(force)
             if not cache.actions[action_id] then
                 local saved_plugin_id, saved_menu_key = action_id:match("^(.-):(.+)$")
                 if saved_menu_key then
-                    -- 策略A：直接从 menu.menu_items 按 key 查找
+                    -- Strategy A: look up directly in menu.menu_items by key
                     local item = menu_items[saved_menu_key]
                     if type(item) == "table" and (item.callback or item.sub_item_table
                         or item.sub_item_table_func or item.callback_func) then
@@ -629,7 +636,7 @@ function AppLauncher:buildActionCache(force)
                         }
                         table.insert(cache.ordered_ids, action_id)
                     else
-                        -- 策略B：遍历 menu.menu_items，按 plugin_id 前缀匹配
+                        -- Strategy B: walk menu.menu_items and match by plugin_id prefix
                         for key, mitem in pairs(menu_items) do
                             local key_s = tostring(key)
                             if key_s ~= "KOMenu:menu_buttons" and not cache.actions[action_id] then
@@ -681,7 +688,7 @@ function AppLauncher:getActionsForCategory(category_id, cache)
     local assignments = self:getAssignments()
     local custom = self:getCategoryActionOrder(category_id)
 
-    -- 1. 收集归属于该分类的全部 action（精确 + 模糊，兼容 menu_key 漂移）
+    -- 1. Collect all actions belonging to this category (exact + fuzzy, tolerates menu_key drift)
     local members = {}
     local rest = {}
     for action_id, assigned_cat in pairs(assignments) do
@@ -696,20 +703,24 @@ function AppLauncher:getActionsForCategory(category_id, cache)
             if saved_menu_key then
                 for cid, cached_action in pairs(cache.actions) do
                     if cached_action.menu_key == saved_menu_key and not members[cid] then
-                        members[cid] = true
-                        table.insert(rest, cid)
-                        break
+                        -- Do not recover an action that is already assigned to a different category.
+                        local cached_assignment = assignments[cid]
+                        if not cached_assignment or cached_assignment == category_id then
+                            members[cid] = true
+                            table.insert(rest, cid)
+                            break
+                        end
                     end
                 end
             end
         end
     end
 
-    -- 2. 顺序：先按用户在 category_order 中定义的顺序，未被定义的新项按 label 追加。
-    --    这样已确定的排序永远不会被插件自身或缓存重建打乱，除非用户再次调整。
+    -- 2. Order: emit the user's category_order first, then append any newly discovered actions sorted by label.
+    --    This guarantees an established order is never reshuffled by plugin discovery or cache rebuilds unless the user reorders.
     local results = {}
     local seen = {}
-    for _, action_id in ipairs(custom) do
+    for __, action_id in ipairs(custom) do
         if members[action_id] then
             table.insert(results, action_id)
             seen[action_id] = true
@@ -722,7 +733,7 @@ function AppLauncher:getActionsForCategory(category_id, cache)
         bb = Utf8Proc.lowercase(util.fixUtf8(bb, "?"))
         return aa < bb
     end)
-    for _, action_id in ipairs(rest) do
+    for __, action_id in ipairs(rest) do
         if not seen[action_id] then
             table.insert(results, action_id)
             seen[action_id] = true
@@ -735,26 +746,26 @@ end
 function AppLauncher:showCategoryHoldMenu(category)
     local dialog
     dialog = ButtonDialog:new{
-        title = category.title or _("分类"),
+        title = category.title or _("Category"),
         buttons = {{
             {
-                text = _("重命名"),
+                text = _("Rename"),
                 callback = function()
                     UIManager:close(dialog)
                     local input
                     input = InputDialog:new{
-                        title = _("重命名分类"),
+                        title = _("Rename category"),
                         input = category.title or "",
                         buttons = {
                             {
                                 {
-                                    text = _("取消"),
+                                    text = _("Cancel"),
                                     callback = function()
                                         UIManager:close(input)
                                     end,
                                 },
                                 {
-                                    text = _("确定"),
+                                    text = _("OK"),
                                     is_enter_default = true,
                                     callback = function()
                                         local new_title = input:getInputText() or ""
@@ -773,19 +784,19 @@ function AppLauncher:showCategoryHoldMenu(category)
                 end,
             },
             {
-                text = _("更换图标"),
+                text = _("Change icon"),
                 callback = function()
                     UIManager:close(dialog)
                     self:showIconPicker(category)
                 end,
             },
             {
-                text = _("删除"),
+                text = _("Delete"),
                 callback = function()
                     UIManager:close(dialog)
                     UIManager:show(ConfirmBox:new{
-                        text = _("删除此分类？"),
-                        ok_text = _("删除"),
+                        text = _("Delete this category?"),
+                        ok_text = _("Delete"),
                         ok_callback = function()
                             self:deleteCategory(category.id)
                             self:reopenMenu(true)
@@ -794,7 +805,7 @@ function AppLauncher:showCategoryHoldMenu(category)
                 end,
             },
             {
-                text = _("取消"),
+                text = _("Cancel"),
                 callback = function()
                     UIManager:close(dialog)
                 end,
@@ -848,6 +859,7 @@ function AppLauncher:_safeWrapCallback(action_id, kind, fn)
         end
         self:_warnOnce(string.format("%s:%s", tostring(action_id), tostring(kind)),
             string.format("applauncher: %s failed for %s: %s", tostring(kind), tostring(action_id), tostring(err)))
+        UIManager:show(InfoMessage:new{ text = tostring(err) })
     end
 end
 
@@ -865,7 +877,7 @@ function AppLauncher:refreshMenuAfterAssignment()
     end
 end
 
-function AppLauncher:showActionHoldMenu(action_id)
+function AppLauncher:showActionHoldMenu(action_id, category_id)
     local action = self:getActionById(action_id)
     if not action then
         return
@@ -908,7 +920,7 @@ function AppLauncher:showActionHoldMenu(action_id)
     if current_category then
         table.insert(buttons, {
             {
-                text = _("从分类中移除"),
+                text = _("Remove from category"),
                 callback = function()
                     self:setAssignment(action_id, nil)
                     self:closeActionHoldDialog()
@@ -918,11 +930,23 @@ function AppLauncher:showActionHoldMenu(action_id)
         })
     end
 
+    if category_id then
+        table.insert(buttons, {
+            {
+                text = _("Reorder"),
+                callback = function()
+                    self:closeActionHoldDialog()
+                    self:openActionSort(category_id, action_id)
+                end,
+            },
+        })
+    end
+
     local original_hold_callback = action.item and action.item.hold_callback
     if type(original_hold_callback) == "function" then
         table.insert(buttons, {
             {
-                text = _("原始长按操作"),
+                text = _("Original long-press action"),
                 callback = function()
                     local ok = pcall(original_hold_callback, self._active_menu, action.item)
                     if not ok then
@@ -938,14 +962,14 @@ function AppLauncher:showActionHoldMenu(action_id)
 
     table.insert(buttons, {
         {
-            text = _("取消"),
+            text = _("Cancel"),
             callback = function()
                 self:closeActionHoldDialog()
             end,
         },
     })
 
-    local title = action.label or _("操作")
+    local title = action.label or _("Action")
     if current_category_title then
         title = string.format("%s\n(%s)", title, current_category_title)
     end
@@ -967,7 +991,7 @@ function AppLauncher:makeHubMenuItemForAction(action_id, category_id)
 
     local fallback_text = item.text
     if type(fallback_text) ~= "string" or fallback_text == "" then
-        fallback_text = action.label or _("操作")
+        fallback_text = action.label or _("Action")
     end
 
     local sub_item_table_func
@@ -1000,11 +1024,7 @@ function AppLauncher:makeHubMenuItemForAction(action_id, category_id)
         help_text_func = self:_safeWrap(action_id, "help_text_func", item.help_text_func, nil),
         hold_keep_menu_open = true,
         hold_callback = function()
-            if category_id then
-                self:openActionSort(category_id, action_id)
-            else
-                self:showActionHoldMenu(action_id)
-            end
+            self:showActionHoldMenu(action_id, category_id)
         end,
     }
 
@@ -1025,7 +1045,7 @@ function AppLauncher:makeCategoryMenuItem(category)
             end
             if #entries == 0 then
                 table.insert(entries, {
-                    text = _("（空）"),
+                    text = _("(Empty)"),
                     enabled = false,
                 })
             end
@@ -1056,7 +1076,7 @@ function AppLauncher:buildTabItemTable()
         end
         if #tab == 0 then
             table.insert(tab, {
-                text = _("（空）"),
+                text = _("(Empty)"),
                 enabled = false,
             })
         end
@@ -1065,7 +1085,7 @@ function AppLauncher:buildTabItemTable()
 
     local settings_tab = { icon = "appbar.settings" }
     table.insert(settings_tab, {
-        text = _("全部应用"),
+        text = _("All apps"),
         sub_item_table_func = function()
             local cache_now = self:buildActionCache(true)
             local entries = {}
@@ -1077,7 +1097,7 @@ function AppLauncher:buildTabItemTable()
             end
             if #entries == 0 then
                 table.insert(entries, {
-                    text = _("（空）"),
+                    text = _("(Empty)"),
                     enabled = false,
                 })
             end
@@ -1085,7 +1105,7 @@ function AppLauncher:buildTabItemTable()
         end,
     })
     table.insert(settings_tab, {
-        text = _("系统设置"),
+        text = _("System settings"),
         sub_item_table_func = function()
             local cache_now = self:buildActionCache(true)
             local entries = {}
@@ -1097,7 +1117,7 @@ function AppLauncher:buildTabItemTable()
             end
             if #entries == 0 then
                 table.insert(entries, {
-                    text = _("（空）"),
+                    text = _("(Empty)"),
                     enabled = false,
                 })
             end
@@ -1105,12 +1125,12 @@ function AppLauncher:buildTabItemTable()
         end,
     })
     table.insert(settings_tab, {
-        text = _("顶部菜单"),
+        text = _("Top menu"),
         sub_item_table_func = function()
             local entries = {}
             for i, cat in ipairs(categories) do
                 table.insert(entries, {
-                    text = cat.title or _("分类"),
+                    text = cat.title or _("Category"),
                     callback = function()
                         self:showCategoryHoldMenu(cat)
                     end,
@@ -1118,7 +1138,7 @@ function AppLauncher:buildTabItemTable()
             end
             if #entries == 0 then
                 table.insert(entries, {
-                    text = _("（空）"),
+                    text = _("(Empty)"),
                     enabled = false,
                 })
             end
@@ -1126,22 +1146,22 @@ function AppLauncher:buildTabItemTable()
         end,
     })
     table.insert(settings_tab, {
-        text = _("添加分类"),
+        text = _("Add category"),
         callback = function()
             local input
             input = InputDialog:new{
-                title = _("新建分类"),
+                title = _("New category"),
                 input = "",
                 buttons = {
                     {
                         {
-                            text = _("取消"),
+                            text = _("Cancel"),
                             callback = function()
                                 UIManager:close(input)
                             end,
                         },
                         {
-                            text = _("确定"),
+                            text = _("OK"),
                             is_enter_default = true,
                             callback = function()
                                 local title = input:getInputText() or ""
@@ -1160,7 +1180,7 @@ function AppLauncher:buildTabItemTable()
         end,
     })
     table.insert(settings_tab, {
-        text = _("刷新缓存"),
+        text = _("Refresh cache"),
         callback = function()
             self:buildActionCache(true)
             self:reopenMenu(true)
@@ -1168,7 +1188,7 @@ function AppLauncher:buildTabItemTable()
     })
     if #settings_tab == 0 then
         table.insert(settings_tab, {
-            text = _("（空）"),
+            text = _("(Empty)"),
             enabled = false,
         })
     end
@@ -1201,7 +1221,7 @@ function AppLauncher:open()
     else
         local item_table = Menu.itemTableFromTouchMenu(self:buildTabItemTable())
         main_menu = Menu:new{
-            title = _("应用启动器"),
+            title = _("App Launcher"),
             item_table = item_table,
             width = Screen:getWidth() - 100,
             show_parent = menu_container,
@@ -1222,21 +1242,24 @@ function AppLauncher:open()
     self.menu_container = menu_container
     UIManager:show(menu_container)
 
-    -- 注入分类 tab 长按排序入口：长按分类图标进入分类顺序排序浮层。
-    -- TouchMenu 的 init（构建 bar）在 UIManager:show 之后才执行，
-    -- 因此用 nextTick 确保 bar 已就绪再为图标注入 hold_callback。
+    -- Inject the category-tab long-press reorder entry point: long-press a category icon to open the reorder overlay.
+    -- TouchMenu's init (which builds the bar) runs after UIManager:show, so use nextTick to ensure the bar is ready
+    -- before injecting hold_callback on each icon.
+    -- Note: category reordering is only reachable on touch devices. On non-touch D-Pad devices open() still builds a
+    -- TouchMenu (because hasDPad() is true), but there is no long-press gesture to trigger category reordering.
     if Device:isTouchDevice() then
         UIManager:nextTick(function()
             local bar = main_menu.bar
             if not bar or not bar.icon_widgets then
-                -- 防御：若某 KOReader 版本字段名变化或尚未就绪，注入静默失败→长按分类无反应。
+                -- Guard: if a KOReader version changes the field name or the bar is not ready yet, the injection fails silently
+                -- and long-press on a category simply does nothing (no crash).
                 self:_warnOnce("applauncher:category_sort_inject",
-                    "applauncher: 未能获取 TouchMenu.bar.icon_widgets，分类长按排序入口未注入（功能缺失，非崩溃）")
+                    "applauncher: failed to get TouchMenu.bar.icon_widgets; category long-press reorder entry not injected (feature missing, not a crash)")
                 return
             end
             local cats = self:getCategories()
             for i, ib in ipairs(bar.icon_widgets) do
-                -- 仅前 #cats 个 tab 是真实分类，末尾的 settings tab 不注入排序
+                -- Only the first #cats tabs are real categories; the trailing settings tab does not get reorder injection
                 if i <= #cats then
                     local idx = i
                     ib.hold_callback = function()
@@ -1277,17 +1300,17 @@ function AppLauncher:onCloseWidget()
 end
 
 --[[--
-长按分类图标后进入：调整分类（tab）顺序。
-src_index 为被长按分类在 categories 中的 1-based 位置。
+Opened after long-pressing a category icon: reorder the category (tab) order.
+src_index is the 1-based position of the long-pressed category in categories.
 --]]
-local SortOverlay  -- 前向声明（修复前向引用崩溃）：SortOverlay 类实体在文件末尾定义，
-                     -- 此处先知明局部变量，使其作用域覆盖下方的 openCategorySort/openActionSort，
-                     -- 避免运行时引用到全局 nil（main.lua:1292 崩溃根因）。
+local SortOverlay  -- Forward declaration (fixes forward-reference crash): the SortOverlay class is defined near the end of the file.
+                     -- Declaring the local here makes it visible to openCategorySort/openActionSort below,
+                     -- avoiding a runtime reference to global nil (the root cause of the main.lua:1292 crash).
 
--- 透明占位控件：仅提供显式尺寸，作为 FrameContainer 的 self[1] 使用。
--- 关键：本版 FrameContainer:getSize() 无条件取 self[1]（源码 framecontainer.lua:55，
--- 不读 dimen 字段），空 FrameContainer 会因 self[1] 为 nil 而崩溃；SolidBar 继承
--- Widget，其 getSize 返回自身 dimen，可安全占位，FrameContainer 再绘制 background 色。
+-- Transparent placeholder widget: only provides an explicit size, used as self[1] for FrameContainer.
+-- Key point: this version of FrameContainer:getSize() unconditionally reads self[1] (framecontainer.lua:55,
+-- it does not read the dimen field), so an empty FrameContainer crashes when self[1] is nil. SolidBar inherits
+-- Widget and its getSize returns its own dimen, so it can safely occupy self[1]; FrameContainer then paints the background.
 local SolidBar = Widget:extend{
     dimen = Geom:new{ w = 0, h = 0 },
 }
@@ -1305,11 +1328,15 @@ function AppLauncher:openCategorySort(src_index)
         mode = "category",
         items = items,
         src_index = src_index,
-        title = _("调整分类顺序"),
+        title = _("Reorder categories"),
         on_commit = function(new_order)
             self:applyCategoryOrder(new_order)
         end,
     }
+    -- Force a full screen refresh before showing the overlay. Without it, the e-ink screen keeps
+    -- ghosting/truncation from the just-closed hold menu (ButtonDialog), so the freshly opened
+    -- sort list renders incomplete and the user cannot see the full list (must confirm by Done/Cancel).
+    UIManager:setDirty(nil, "full")
     UIManager:show(overlay)
 end
 
@@ -1319,18 +1346,18 @@ function AppLauncher:applyCategoryOrder(new_order)
     end
     local categories = self:getCategories()
     local by_id = {}
-    for _, cat in ipairs(categories) do
+    for __, cat in ipairs(categories) do
         by_id[cat.id] = cat
     end
     local new_categories = {}
-    for _, id in ipairs(new_order) do
+    for __, id in ipairs(new_order) do
         if by_id[id] then
             table.insert(new_categories, by_id[id])
             by_id[id] = nil
         end
     end
-    -- 兜底：未被排序覆盖的分类（如后续新增）补回末尾，避免丢失
-    for _, cat in ipairs(categories) do
+    -- Fallback: append any categories not covered by the new order (e.g. newly added) to the end so none are lost
+    for __, cat in ipairs(categories) do
         if by_id[cat.id] then
             table.insert(new_categories, cat)
         end
@@ -1341,11 +1368,11 @@ function AppLauncher:applyCategoryOrder(new_order)
 end
 
 --[[--
-长按插件名后进入：调整某分类下插件的顺序。
-category_id 决定顺序持久化的归属；action_id 决定被拖动项。
+Opened after long-pressing an action name: reorder actions within a category.
+category_id determines which category the order is persisted for; action_id identifies the dragged item.
 --]]
 function AppLauncher:openActionSort(category_id, action_id)
-    local cache = self:buildActionCache(false) -- 构建一次，排序与取标签共用（D9）
+    local cache = self:buildActionCache(false) -- build once and reuse for ordering and labels (D9)
     local action_ids = self:getActionsForCategory(category_id, cache)
     if #action_ids == 0 then
         return
@@ -1361,7 +1388,7 @@ function AppLauncher:openActionSort(category_id, action_id)
         return
     end
     local items = {}
-    for _, id in ipairs(action_ids) do
+    for __, id in ipairs(action_ids) do
         local act = cache.actions[id]
         table.insert(items, {
             id = id,
@@ -1373,21 +1400,23 @@ function AppLauncher:openActionSort(category_id, action_id)
         mode = "action",
         items = items,
         src_index = src_index,
-        title = _("调整插件顺序"),
+        title = _("Reorder actions"),
         on_commit = function(new_order)
             self:setCategoryActionOrder(category_id, new_order)
             self:reopenMenu(true)
         end,
     }
+    -- Force a full screen refresh before showing the overlay (see openCategorySort for the rationale).
+    UIManager:setDirty(nil, "full")
     UIManager:show(overlay)
 end
 
 --[[--
-排序浮层（独立覆盖层）。
-- category 模式：横向排布分类图标，竖向插入条光标，左右滑动移动。
-- action   模式：纵向排布插件（文字），横向插入条光标，上下滑动移动。
-- 手势：Pan 实时跟随光标（重绘），PanRelease / Swipe 落位。
-- cursor 为插入位置 [1, n+1]（落在第 cursor 项之前）；src_index 为被拖动项原位置。
+Sort overlay (independent overlay).
+- category mode: category icons arranged horizontally, vertical insertion-bar cursor, drag left/right.
+- action   mode: action labels arranged vertically, horizontal insertion-bar cursor, drag up/down.
+- Gestures: Pan follows the cursor in real time (redraw), PanRelease / Swipe commits.
+- cursor is the insertion position in [1, n+1] (before the cursor-th item); src_index is the original position of the dragged item.
 --]]
 SortOverlay = InputContainer:extend{
     mode = "category",
@@ -1439,37 +1468,44 @@ function SortOverlay:init()
     self.cursor = self.src_index
     self._committed = false
     self._pan_start = nil
-    -- 步进阈值（灵敏度）：累计拖动每超过 unit_size 即移动一个插入位。
-    -- 已 clamp 不会越界；最终落点以光标显式预览为准（D7：纯敏感度参数，设备侧微调即可）。
+    -- Step threshold (sensitivity): every unit_size of accumulated drag moves the cursor by one slot.
+    -- Clamped to stay in bounds; the final drop position is previewed explicitly by the cursor (D7: sensitivity only, can be tuned per device).
     self.unit_size = self.mode == "category"
         and Screen:scaleBySize(72) or Screen:scaleBySize(54)
 
+    -- Width available inside the panel after FrameContainer's own margin/border/padding, used for both the title
+    -- and the action-mode slot so the panel never exceeds the screen width.
+    local panel_inner_width = Screen:getWidth()
+        - 2 * (Size.margin.default + Size.border.window + Size.padding.default)
+
     local hint = self.mode == "category"
-        and _("左右滑动移动分类，松手落位；下方按钮可完成或取消")
-        or _("上下滑动移动插件，松手落位；下方按钮可完成或取消")
-    local title_w = TextWidget:new{
+        and _("Drag left/right to reorder categories; release to place. Done/Cancel below.")
+        or _("Drag up/down to reorder actions; release to place. Done/Cancel below.")
+    local title_w = TextBoxWidget:new{
         text = (self.title or "") .. "\n" .. hint,
         face = Font:getFace("smallinfofont"),
         alignment = "center",
+        width = panel_inner_width,
     }
     self.title_w = title_w
+    self.panel_inner_width = panel_inner_width
 
-    -- 内容容器（分类横向 / 插件纵向），稍后由 refreshContent 填充
+    -- Content container (horizontal for categories / vertical for actions); populated by refreshContent below
     self.content_group = self.mode == "category"
         and HorizontalGroup:new{ align = "center" }
         or VerticalGroup:new{ align = "center" }
 
-    -- 底部「完成 / 取消」按钮（修复 D2：提供显式退出路径，避免误触进入后被困）
+    -- Done / Cancel buttons at the bottom (D2: provide an explicit exit path so the user is not trapped after opening)
     local btn_row = HorizontalGroup:new{ align = "center" }
     local spacer = SolidBar:new{ dimen = Geom:new{ w = Screen:scaleBySize(20), h = 1 } }
     local btn_done = Button:new{
-        text = _("完成"),
+        text = _("Done"),
         callback = function() self:commit() end,
     }
     local btn_cancel = Button:new{
-        text = _("取消"),
+        text = _("Cancel"),
         callback = function()
-            self._committed = true -- 守卫：阻止任何后续误提交（D3）
+            self._committed = true -- guard: prevent any accidental later commit (D3)
             UIManager:close(self)
         end,
     }
@@ -1486,10 +1522,11 @@ function SortOverlay:init()
     }
     self.inner = inner
 
-    -- 浮层外观修复（问题1根因）：原 root 强制 width/height = 全屏 且 background=WHITE，
-    -- 而 FrameContainer:paintTo 用强制宽高填充整屏白色 → 底层菜单被完全遮挡（“仅剩浮层”）。
-    -- 改为：居中自适应白色面板（不强制宽高），底层菜单在面板四周仍可见，形成真正的“浮层”。
-    -- 手势仍全屏捕获（下方 ges_events 覆盖整屏），面板外轻点/拖动均被吞掉，不穿透到底层菜单。
+    -- Overlay appearance fix (root cause of issue #1): the old root forced width/height to full screen with background=WHITE,
+    -- and FrameContainer:paintTo fills that forced area with white, completely hiding the underlying menu ("only the overlay visible").
+    -- Changed to: a centered, auto-sized white panel (no forced width/height), so the underlying menu remains visible around the panel.
+    -- Gestures still cover the full screen (ges_events below use the full-screen range), and taps/drags outside the panel are swallowed
+    -- without passing through to the underlying menu.
     local panel = FrameContainer:new{
         background = Blitbuffer.COLOR_WHITE,
         bordersize = Size.border.window,
@@ -1506,27 +1543,30 @@ function SortOverlay:init()
     self.panel = panel
     self[1] = root
 
+    -- FIXME: dimen is full-screen, so UIManager:show/close still trigger full-screen refreshes; the partial refresh below only
+    -- helps during the pan. Sizing dimen to the panel would avoid the show/close full flashes.
     self.dimen = Geom:new{
         x = 0, y = 0,
         w = Screen:getWidth(),
         h = Screen:getHeight(),
     }
 
-    -- 手势：覆盖整屏，且所有手势均显式返回 true 吞掉，避免穿透到下层 TouchMenu（D1/D4）
+    -- Gestures: cover the full screen, and every handler explicitly returns true to swallow the event and prevent it from reaching the TouchMenu below (D1/D4)
     self.ges_events.Tap = { GestureRange:new{ ges = "tap", range = self.dimen } }
     self.ges_events.Pan = { GestureRange:new{ ges = "pan", range = self.dimen } }
     self.ges_events.PanRelease = { GestureRange:new{ ges = "pan_release", range = self.dimen } }
     self.ges_events.Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } }
     self.ges_events.Hold = { GestureRange:new{ ges = "hold", range = self.dimen } }
-    -- 关键修复（问题2/问题3根因）：长按后拖动手势是 hold_pan / hold_pan_release，而非 pan / pan_release。
-    -- 若不单独注册，onPan 永不触发 → 光标不跟随；且手势会穿透到底层菜单引发不稳定/崩溃。
+    -- Key fix (root cause of issues #2/#3): the drag gesture after a long-press is hold_pan / hold_pan_release, not pan / pan_release.
+    -- Without registering these, onPan never fires → cursor does not follow the finger; and the unhandled gestures pass through to the
+    -- underlying menu, causing instability/crashes.
     self.ges_events.HoldPan = { GestureRange:new{ ges = "hold_pan", range = self.dimen } }
     self.ges_events.HoldPanRelease = { GestureRange:new{ ges = "hold_pan_release", range = self.dimen } }
 
     self:refreshContent()
 end
 
--- 修复 D8：重建内容组并替换 inner 中对应子节点，不破坏 FrameContainer 布局结构
+-- D8: rebuild the content group and replace the corresponding child in inner, preserving the FrameContainer layout structure
 function SortOverlay:refreshContent()
     local content = self.mode == "category"
         and HorizontalGroup:new{ align = "center" }
@@ -1537,9 +1577,13 @@ function SortOverlay:refreshContent()
             table.insert(content, self:makeItem(k))
         end
     end
+    if self.content_group and type(self.content_group.free) == "function" then
+        self.content_group:free()
+    end
     self.content_group = content
     if self.inner then
         self.inner[2] = content
+        self.inner:resetLayout()
     end
 end
 
@@ -1550,16 +1594,16 @@ function SortOverlay:makeSlot(k)
         w = Screen:scaleBySize(8)
         h = Screen:scaleBySize(64)
     else
-        w = Screen:getWidth() - 2 * Size.padding.default
+        w = self.panel_inner_width or (Screen:getWidth() - 2 * (Size.margin.default + Size.border.window + Size.padding.default))
         h = Screen:scaleBySize(8)
     end
-    -- 插入条：FrameContainer 负责绘制背景色，但其 getSize 强制取 self[1]（不读 dimen），
-    -- 故内部用一个透明 SolidBar 占位提供尺寸，避免 self[1] 为 nil 崩溃。
+    -- Insertion bar: FrameContainer paints the background color, but its getSize unconditionally reads self[1] (not dimen),
+    -- so use a transparent SolidBar placeholder inside to provide a size and avoid the nil self[1] crash.
     return FrameContainer:new{
         bordersize = 0,
         margin = 0,
         padding = 0,
-        -- 未激活的插入条设为白色（与面板同色→隐形），仅激活条显示黑色，使光标移动更醒目
+        -- Inactive insertion bars are white (same as the panel → invisible); only the active bar is black so cursor movement stands out
         background = highlighted and Blitbuffer.COLOR_BLACK or Blitbuffer.COLOR_WHITE,
         SolidBar:new{ dimen = Geom:new{ w = w, h = h } },
     }
@@ -1570,7 +1614,7 @@ function SortOverlay:makeItem(k)
     local highlighted = (k == self.src_index)
     local inner
     if self.mode == "category" then
-        -- IconWidget 内置「找不到图标→回退 icon-not-found.svg、不崩溃」保护（iconwidget.lua:34-35,79-81）
+        -- IconWidget has built-in protection: missing icon falls back to icon-not-found.svg without crashing (iconwidget.lua:34-35,79-81)
         inner = IconWidget:new{
             icon = item.icon,
             width = Screen:scaleBySize(48),
@@ -1584,10 +1628,10 @@ function SortOverlay:makeItem(k)
     end
     return FrameContainer:new{
         bordersize = highlighted and 2 or 0,
-        bordercolor = Blitbuffer.COLOR_BLACK,
+        color = Blitbuffer.COLOR_BLACK,
         margin = 0,
         padding = Size.padding.default,
-        inverted = highlighted,
+        invert = highlighted,
         inner,
     }
 end
@@ -1598,22 +1642,24 @@ function SortOverlay:onPan(arg, ges)
     if not pos then return true end
     if not self._pan_start then
         self._pan_start = { cursor = self.cursor, x = pos.x, y = pos.y }
-        -- 以内容区平均单元格尺寸把“手指位移”换算成“移动格数”，实现跟手（不再用阈值跳步）
+        -- Convert finger displacement into slot count using the average cell size of the content area, for finger-following movement (no threshold stepping)
         local cg = self.content_group
         local avg = Screen:scaleBySize(48)
         if cg then
             local sz = cg:getSize()
-            local n = self.n > 0 and self.n or 1
+            -- The content group contains n items plus n + 1 insertion slots (2n + 1 children total),
+            -- so divide by that count instead of n to avoid an oversized cell that makes dragging feel heavy.
+            local child_count = self.n > 0 and (2 * self.n + 1) or 1
             if self.mode == "category" then
-                avg = sz.w / n
+                avg = sz.w / child_count
             else
-                avg = sz.h / n
+                avg = sz.h / child_count
             end
         end
         self._avg_cell = avg > 0 and avg or Screen:scaleBySize(48)
         return true
     end
-    -- 跟手：按手指相对起点的位移换算插入位（BD 镜像时水平方向取反）
+    -- Finger-following: convert displacement from the pan start into an insertion position (horizontal direction is reversed under BD mirrored UI)
     local disp = self.mode == "category" and (pos.x - self._pan_start.x) or (pos.y - self._pan_start.y)
     if self.mode == "category" and BD.mirroredUILayout() then disp = -disp end
     local cells = math.floor(disp / self._avg_cell + 0.5)
@@ -1621,7 +1667,7 @@ function SortOverlay:onPan(arg, ges)
     if new_cursor ~= self.cursor then
         self.cursor = new_cursor
         self:refreshContent()
-        -- 局部刷新（仅面板区域），避免整屏闪烁伤眼
+        -- Partial refresh (panel area only) to avoid full-screen flashing on e-ink
         local region = (self.panel and self.panel.dimen and self.panel.dimen.w and self.panel.dimen.w > 0)
             and self.panel.dimen or self.dimen
         UIManager:setDirty(self, "partial", region)
@@ -1630,42 +1676,48 @@ function SortOverlay:onPan(arg, ges)
 end
 
 function SortOverlay:onPanRelease()
+    -- Only finalize the drag preview: reset pan start so a later pan starts fresh.
+    -- Do NOT commit here — the user must confirm with Done/Cancel (otherwise a release
+    -- silently reorders and closes the overlay, bypassing confirmation).
     self._pan_start = nil
-    self:commit()
     return true
 end
 
 function SortOverlay:onHoldPan(arg, ges)
-    -- 路由：长按拖动与普通拖动共用同一套光标跟随逻辑（hold_pan 同样携带累计 distance/pos）
+    -- Route: long-press drag and normal pan share the same cursor-following logic (hold_pan also carries accumulated distance/pos)
     return self:onPan(arg, ges)
 end
 
 function SortOverlay:onHoldPanRelease()
-    -- 路由：抬手落位提交
+    -- Route: release only finalizes the preview, does not commit (see onPanRelease)
     return self:onPanRelease()
 end
 
 function SortOverlay:onSwipe(arg, ges)
     if self._committed then return true end
     local step = dirToStep(ges.direction, self.mode)
-    -- 修复 D4：即使方向与模式不匹配（零步进），也返回 true 吞掉，阻止穿透到下层菜单
+    -- D4: even if the swipe direction does not match the mode (zero step), return true to swallow it and prevent passing through to the menu below
     if step == 0 then
         return true
     end
     local dist = ges.distance or 0
     local steps = math.max(1, math.floor(dist / self.unit_size))
     self.cursor = math.max(1, math.min(self.n + 1, self.cursor + step * steps))
-    self:commit()
+    -- A swipe only moves the cursor preview; it must NOT commit. Commit is reserved for Done/Cancel.
+    self:refreshContent()
+    local region = (self.panel and self.panel.dimen and self.panel.dimen.w and self.panel.dimen.w > 0)
+        and self.panel.dimen or self.dimen
+    UIManager:setDirty(self, "partial", region)
     return true
 end
 
 function SortOverlay:onHold()
-    -- 吞噬长按，避免穿透到底层菜单
+    -- Swallow long-press to prevent it from passing through to the underlying menu
     return true
 end
 
 function SortOverlay:onTap()
-    -- 修复 D1：吞噬轻点，避免穿透到底层 TouchMenu（切换 tab / 激活菜单项）
+    -- D1: swallow taps to prevent them from reaching the TouchMenu below (tab switching / item activation)
     return true
 end
 
@@ -1690,14 +1742,22 @@ function SortOverlay:computeOrder()
 end
 
 function SortOverlay:commit()
-    -- 修复 D3：守卫，杜绝 swipe 与 pan_release 竞态导致的双重提交
+    -- D3: guard to prevent double commit from race between swipe and pan_release
     if self._committed then
         return
     end
     self._committed = true
-    self._pan_start = nil -- 修复 D6：提交后复位拖拽起点，避免后续 stale
+    self._pan_start = nil -- D6: reset pan start after commit to avoid stale state
     local new_order = self:computeOrder()
-    if self.on_commit then
+    -- Skip the expensive save/cache rebuild/menu reopen if the order did not actually change.
+    local changed = false
+    for i = 1, self.n do
+        if new_order[i] ~= self.items[i].id then
+            changed = true
+            break
+        end
+    end
+    if changed and self.on_commit then
         self.on_commit(new_order)
     end
     UIManager:close(self)
