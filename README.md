@@ -14,6 +14,8 @@ https://github.com/user-attachments/assets/4654b274-e078-4e45-98fb-dcf3945ddd10
 - Organize plugin actions into categories (tabs)
 - Favorites, Tools, Games, etc. (fully configurable)
 - Long-press on an action to assign it to a category
+- Long-press on an action inside a category tab and choose **Reorder** to reorder actions
+- Long-press on a category icon in the top tab bar to reorder categories
 - Long-press on a category (via Settings) to rename, change icon, or delete
 - Cache of discovered actions with a manual refresh
 - Works in both File Manager and Reader contexts
@@ -43,6 +45,19 @@ https://github.com/user-attachments/assets/4654b274-e078-4e45-98fb-dcf3945ddd10
 1. Open **Settings → All apps**.
 2. Long-press an action.
 3. Select the category to assign it to.
+
+### Reorder categories (top menu tabs)
+
+1. In the App Launcher top tab bar, **long-press a category icon**.
+2. Drag left/right to move the insertion bar to the desired position.
+3. Release to place, then tap **Done**.
+
+### Reorder actions inside a category
+
+1. Open a category tab.
+2. **Long-press an action** and choose **Reorder**.
+3. Drag up/down to move the insertion bar to the desired position.
+4. Release to place, then tap **Done**.
 
 ### Manage categories (top menu tabs)
 
